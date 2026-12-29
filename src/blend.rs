@@ -2711,8 +2711,7 @@ fn blend_settled(
                     continue;
                 }
                 // At the foot of a chamfer both supports can change at once, from plane
-                // to cylinder and from plane to cone. Even with no common face, tangent
-                // edges of the same sense with matching sections form one run.
+                // to cylinder and from plane to cone. The round still runs through.
                 let shared = picked[*i]
                     .faces
                     .iter()
@@ -2725,8 +2724,7 @@ fn blend_settled(
                     closes[*j][ej] = Some(strip::Close::Square);
                     continue;
                 }
-                // Edges across a vertex from each other, sharing no face (a saddle's two convex
-                // edges), blend apart: each piece ends as if it met no other.
+                // Otherwise opposite edges, as at a saddle, blend apart.
                 if !shared {
                     for (k, end) in [(*i, ei), (*j, ej)] {
                         ends[k][end] = free_end(body, &picked[k], &outlines[k], v)?;
@@ -6587,8 +6585,8 @@ fn wall_end(body: &Brep, pk: &Picked, o: &Outline, v: VertexId, spline: bool) ->
                 .any(|&g| boolean::same_domain(&body.face(f).surface, &body.face(g).surface))
         })
         .collect();
-    // Where a buttress tapers to nothing between two cylinders, the one
-    // tangent to a support clips the fill. Require a unique such wall.
+    // Where a buttress tapers out between two cylinders, only the one tangent
+    // to a support clips the fill. Two tangent walls are still ambiguous.
     let at = body.vertex(v).point;
     if others.len() == 2
         && others
@@ -6597,9 +6595,8 @@ fn wall_end(body: &Brep, pk: &Picked, o: &Outline, v: VertexId, spline: bool) ->
         && run::convex(body, pk.coedges[0]) == Some(false)
     {
         others.retain(|&f| {
-            pk.faces
-                .iter()
-                .any(|&g| tangent(outward(body, f, at), outward(body, g, at)))
+            let n = outward(body, f, at);
+            pk.faces.iter().any(|&g| tangent(n, outward(body, g, at)))
         });
     }
     let [f] = others.as_slice() else {
