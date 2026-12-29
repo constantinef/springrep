@@ -3674,6 +3674,20 @@ impl Roll<'_> {
                         }
                     }
                     let root = 0.5 * (lo + hi);
+                    // The supporting circle can cross the path twice, first on the
+                    // continuation beyond the junction. Keep looking for the arc itself.
+                    let rim = self.body.edge(j.edge);
+                    if !j.seam
+                        && let Some(curve @ Curve::Circle(_)) = &rim.curve
+                    {
+                        let sec = self.raw_section(root, from)?;
+                        let u = nearest_param(curve, sec.contact[k], rim.range)?;
+                        if u < rim.range.0 - tol::ANGULAR || u > rim.range.1 + tol::ANGULAR {
+                            guess = Some(c);
+                            prev = Some((t, d, faces));
+                            continue;
+                        }
+                    }
                     return Ok(Some((root, seek(root, from)?.1.centre)));
                 }
             }
@@ -6431,6 +6445,57 @@ fn tolerant_near(
         })
 }
 
+/// An inside round can open an end face past the end of an intersection edge.
+/// Keep the old spans as seeds and seed the short continuation along its chord.
+/// Fit on both original surfaces and require the contact and the far vertex back.
+fn extend_intersection(
+    body: &Brep,
+    edge: EdgeId,
+    starts: bool,
+    contact: Point3,
+    reach: f64,
+) -> Option<(Curve, (f64, f64))> {
+    let e = body.edge(edge);
+    let curve @ Curve::Intersection(ic) = e.curve.as_ref()? else {
+        return None;
+    };
+    let (lo, hi) = e.range;
+    let (at, tangent) = curve.d1(if starts { lo } else { hi });
+    let delta = contact - at;
+    let forward = if starts { -tangent } else { tangent };
+    if delta.dot(forward) <= 0. || delta.norm() >= 4. * reach {
+        return None;
+    }
+    let mut points: Vec<_> = curve
+        .breakpoints(lo, hi)
+        .into_iter()
+        .map(|t| curve.eval(t))
+        .collect();
+    let far = body.vertex(if starts { e.end } else { e.start }).point;
+    if starts {
+        points.reverse();
+    }
+    points.insert(0, far);
+    points.push(at);
+    const STEPS: usize = 24;
+    points.extend((1..=STEPS).map(|j| at + delta * (j as f64 / STEPS as f64)));
+    if starts {
+        points.reverse();
+    }
+    let [a, b] = ic.surfaces.clone();
+    let fit = crate::geom::IntersectionCurve::fit(&points, a, b, false).ok()?;
+    let (u, v) = fit.approx.domain();
+    let (start, end) = if starts {
+        (contact, far)
+    } else {
+        (far, contact)
+    };
+    if fit.approx.eval(u).dist(start) > tol::LINEAR || fit.approx.eval(v).dist(end) > tol::LINEAR {
+        return None;
+    }
+    Some((Curve::Intersection(Box::new(fit)), (u, v)))
+}
+
 /// [`swept`], a ball's sections square to the centres' path where `spine`, else to the chain, and
 /// the chain run on past an open chain's ends as `past` says. Where `join`, the blend runs on
 /// through each tangent chain vertex it may ([`Stretch`]), and `joined` is set where `join` shaped
@@ -7382,6 +7447,7 @@ fn rolled(
             (a, b)
         }
     };
+    let mut extensions = BTreeMap::<EdgeId, (Curve, (f64, f64))>::new();
     let mut trim_corners = BTreeMap::new();
     for (ti, e) in ends.iter().enumerate() {
         let mut found = Vec::with_capacity(2);
@@ -7434,6 +7500,15 @@ fn rolled(
                         break;
                     }
                 }
+                if steps == 0
+                    && !convex
+                    && !extensions.contains_key(&edge)
+                    && let Some(fit) = extend_intersection(body, edge, starts, p, shape.reach())
+                {
+                    extensions.insert(edge, fit);
+                    found.push((edge, starts));
+                    break;
+                }
                 steps += 1;
                 let onward: Vec<EdgeId> = at_vertex(w).into_iter().filter(|&o| o != edge).collect();
                 let (&[next], true) = (onward.as_slice(), steps < 6) else {
@@ -7463,11 +7538,20 @@ fn rolled(
     // without folding, its contacts where their faces' feet find them again, as the fit
     // measures them.
     let margin = |s: f64, link: usize, way: f64| {
+        // Fitting only needs a short continuation beyond the trim.
+        // Keep that continuation on the contacts of the trim itself.
+        let start = roll
+            .section_at(roll.place_in(link, s), None)
+            .ok()
+            .map(|p| p.face);
         let settles = |m: f64| {
             let at = roll.place_in(link, s + way * m);
             let Ok(sec) = roll.section_at(at, None) else {
                 return false;
             };
+            if start.is_some_and(|fs| fs != sec.face) {
+                return false;
+            }
             let on = (0..2).all(|k| {
                 let c = sec.contact[k];
                 roll.foot_on(sec.face[k], c).0.dist(c) <= FIT * tol::LINEAR
@@ -7475,7 +7559,7 @@ fn rolled(
             on && matches!(roll.folds(at, &sec), Ok(false))
         };
         let mut m = 0.25 * roll.radius;
-        if roll.past == Past::Straight || settles(m) {
+        if settles(m) {
             return m;
         }
         let speed = roll.chain_d2(roll.on(link, s)).1.norm();
@@ -8327,7 +8411,7 @@ fn rolled(
             emap[e.index()] = Some(ne);
             continue;
         };
-        let mut range = x.range;
+        let (c, mut range) = extensions.remove(&e).unwrap_or((c, x.range));
         let (mut na, mut nb) = (vmap[x.start.index()], vmap[x.end.index()]);
         if let Some(&[at_start, at_end]) = cut_at.get(&e) {
             // An edge may run on past its end to a contact, where the blend opens its face.
@@ -8337,7 +8421,7 @@ fn rolled(
                     (x.range.0 - span, x.range.1 + span)
                 }
                 Curve::BSpline(ref s) => spline_reach(s, x.range),
-                _ => x.range,
+                _ => range,
             };
             if let Some(p) = at_start {
                 range.0 = nearest_param(&c, p, reach)?;

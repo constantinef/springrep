@@ -2710,24 +2710,29 @@ fn blend_settled(
                     ends[*j][ej] = End::Trim(cj);
                     continue;
                 }
-                // Edges across a vertex from each other, sharing no face (a saddle's two convex
-                // edges), blend apart: each piece ends as if it met no other.
-                if !picked[*i]
+                // At the foot of a chamfer both supports can change at once, from plane
+                // to cylinder and from plane to cone. Even with no common face, tangent
+                // edges of the same sense with matching sections form one run.
+                let shared = picked[*i]
                     .faces
                     .iter()
-                    .any(|f| picked[*j].faces.contains(f))
+                    .any(|f| picked[*j].faces.contains(f));
+                if (shared || sections[*i].convex == sections[*j].convex)
+                    && continues(body, &picked, &sections, &outlines, (*i, ei), (*j, ej), v)
                 {
+                    joints.push((*i, *j));
+                    closes[*i][ei] = Some(strip::Close::Square);
+                    closes[*j][ej] = Some(strip::Close::Square);
+                    continue;
+                }
+                // Edges across a vertex from each other, sharing no face (a saddle's two convex
+                // edges), blend apart: each piece ends as if it met no other.
+                if !shared {
                     for (k, end) in [(*i, ei), (*j, ej)] {
                         ends[k][end] = free_end(body, &picked[k], &outlines[k], v)?;
                         beyonds[k][end] =
                             run::beyond(body, &picked, &picked[k], &sections[k], &outlines[k], v);
                     }
-                    continue;
-                }
-                if continues(body, &picked, &sections, &outlines, (*i, ei), (*j, ej), v) {
-                    joints.push((*i, *j));
-                    closes[*i][ei] = Some(strip::Close::Square);
-                    closes[*j][ej] = Some(strip::Close::Square);
                     continue;
                 }
                 let walls = [(*i, *j), (*j, *i)]
@@ -6573,7 +6578,7 @@ fn wall_end(body: &Brep, pk: &Picked, o: &Outline, v: VertexId, spline: bool) ->
     };
     // A face on the same surface as one of the edge's own (a boss's underside flush with the top
     // it overhangs) continues that face past the vertex: the piece ends on the other.
-    let others: Vec<FaceId> = faces_at(body, v)
+    let mut others: Vec<FaceId> = faces_at(body, v)
         .into_iter()
         .filter(|f| !pk.faces.contains(f))
         .filter(|&f| {
@@ -6582,10 +6587,24 @@ fn wall_end(body: &Brep, pk: &Picked, o: &Outline, v: VertexId, spline: bool) ->
                 .any(|&g| boolean::same_domain(&body.face(f).surface, &body.face(g).surface))
         })
         .collect();
+    // Where a buttress tapers to nothing between two cylinders, the one
+    // tangent to a support clips the fill. Require a unique such wall.
+    let at = body.vertex(v).point;
+    if others.len() == 2
+        && others
+            .iter()
+            .all(|&f| matches!(body.face(f).surface, Surface::Cylinder(_)))
+        && run::convex(body, pk.coedges[0]) == Some(false)
+    {
+        others.retain(|&f| {
+            pk.faces
+                .iter()
+                .any(|&g| tangent(outward(body, f, at), outward(body, g, at)))
+        });
+    }
     let [f] = others.as_slice() else {
         return unsupported();
     };
-    let at = body.vertex(v).point;
     let along = leaving(body, pk.edge, v)
         .ok_or_else(|| Error::Numerical("an edge with no tangent".into()))?;
     let n = outward(body, *f, at);
