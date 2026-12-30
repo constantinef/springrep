@@ -3583,10 +3583,6 @@ impl Roll<'_> {
             out
         };
         let (back, fwd) = (reach(false), reach(true));
-        let g = |t: f64, guess: Option<Guess>| -> Result<(f64, Section)> {
-            let sec = self.raw_section(t, guess)?;
-            Ok((self.across(j, k, &sec)?, sec))
-        };
         // The offset of the ball on the surfaces of `faces`, whatever faces its feet lie in.
         let on = |t: f64, guess: Guess, faces: [FaceId; 2]| -> Result<(f64, Section)> {
             let sec = self.settled_on(Place::Raw(t), guess, Some(faces))?;
@@ -3621,41 +3617,32 @@ impl Roll<'_> {
         let mut wrapped = false;
         for m in 0..=steps {
             let t = at - back + (back + fwd) * m as f64 / steps as f64;
-            let before = guess;
-            let (mut d, mut sec) = g(t, guess)?;
+            // The next face can hold a ball on its edge before the ball on the
+            // previous faces has arrived. Prefer the latter while it stays on
+            // the near side, both at this step and while halving the interval.
+            let held =
+                prev.filter(|(_, _, faces)| self.shape.ball() && !j.seam && faces[k] == j.before);
+            let seek = |t: f64, from: Option<Guess>| -> Result<(f64, Section)> {
+                let section = self.raw_section(t, from)?;
+                let d = self.across(j, k, &section)?;
+                if reached(d)
+                    && let (Some((_, dp, faces)), Some(near)) = (held, from)
+                {
+                    match on(t, near, faces) {
+                        Ok((own, c)) if !reached(own) && own.signum() == dp.signum() => {
+                            return Ok((own, c));
+                        }
+                        Err(Error::Canceled) => return Err(Error::Canceled),
+                        _ => {}
+                    }
+                }
+                Ok((d, section))
+            };
+            let (d, sec) = seek(t, guess)?;
             if reached(d) && prev.is_none() && on_arc(&sec)? {
                 return Ok(Some((t, sec.centre)));
             }
-            if let Some((tp, dp, fp)) = prev {
-                // Near a junction two balls may stand at one place along the chain: the one on
-                // the face before it, and one whose foot is held on the edge of the face after,
-                // where that face's surface ends, which reads as a contact at the junction though
-                // the first has not reached it. A section that reads so is asked of the first:
-                // the ball on the surfaces of the faces touched at the step before, where the
-                // contact there was on the junction's own face. Short of the junction still, it is
-                // the section there.
-                let held = (self.shape.ball() && !j.seam && fp[k] == j.before).then_some(fp);
-                let seek = |t: f64, from: Option<Guess>| -> Result<(f64, Section)> {
-                    let (d, section) = g(t, from)?;
-                    if reached(d)
-                        && let (Some(f), Some(near)) = (held, from)
-                    {
-                        match on(t, near, f) {
-                            Ok((own, c)) if !reached(own) && own.signum() == dp.signum() => {
-                                return Ok((own, c));
-                            }
-                            Err(Error::Canceled) => return Err(Error::Canceled),
-                            _ => {}
-                        }
-                    }
-                    Ok((d, section))
-                };
-                if reached(d) {
-                    let (own, near) = seek(t, before)?;
-                    if !reached(own) {
-                        (d, sec) = (own, near);
-                    }
-                }
+            if let Some((tp, dp, _)) = prev {
                 // Half a turn from the seam the offset jumps from half the period to less half
                 // of it: a jump of more than half the period is that, not the crossing.
                 let wraps = (d - dp).abs() > half;
@@ -3675,7 +3662,7 @@ impl Roll<'_> {
                 // A contact come to the junction stays there, past the edge of a face whose
                 // surface ends at it: the crossing is where that begins.
                 if (reached(d) || dp.signum() != d.signum()) && !wraps {
-                    let (mut lo, mut hi, mut from) = (tp, t, before);
+                    let (mut lo, mut hi, mut from) = (tp, t, guess);
                     for _ in 0..80 {
                         let mid = 0.5 * (lo + hi);
                         let (gm, mid_section) = seek(mid, from)?;

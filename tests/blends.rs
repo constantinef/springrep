@@ -68,6 +68,7 @@ fn assert_solid(b: &Brep, volume: f64, area: f64) {
 /// The distance from the old edge to the round along the section's bisector.
 fn assert_setback(b: &Brep, points: &[Point3], want: f64) {
     assert_valid(b);
+    assert_eq!(b.solid_ids().count(), 1);
     let boundary = Nearest::boundary(b).unwrap();
     for &p in points {
         let got = boundary.to(p).unwrap().distance;
@@ -778,16 +779,17 @@ fn an_inside_round_dies_out_where_a_tangent_cut_meets_a_second_cylinder() {
     let stock = union(&wall, &ledge).unwrap();
     // Both cuts pass through the origin. Only the upright one is tangent to x = 0.
     let roof = primitive::cylinder(&along_x(p(-3.0, -3.0, 4.0)), 5.0, 5.0, "roof").unwrap();
-    let cut = primitive::cylinder(&at(1.25, 0.0, -3.0), 1.25, 7.0, "cut").unwrap();
+    let radius = 1.25;
+    let cut = primitive::cylinder(&at(radius, 0.0, -3.0), radius, 7.0, "cut").unwrap();
     let stock = difference(&stock, &roof).unwrap();
     let stock = difference(&stock, &cut).unwrap();
     let r = 0.2;
     let round = fillet(&stock, &[("wall.u_max", "ledge.start")], r, "root").unwrap();
-    // At y = 0.35 the upright cut reaches x = 1.25 - 1.2. Its edge on
-    // the round also lies on the circle about (r, -r) in the xz section.
-    let x = 0.05;
+    // The taper lies on the upright cut in xy and the round about (r, -r) in xz.
+    let y = 0.35;
+    let x = radius - (radius * radius - y * y).sqrt();
     let z = (r * r - (r - x).powi(2)).sqrt() - r;
-    let (_, gap) = measure::edge_at(&round, p(x, 0.35, z)).unwrap();
+    let (_, gap) = measure::edge_at(&round, p(x, y, z)).unwrap();
     assert!(gap <= tol::LINEAR, "gap at the taper {gap}");
     assert_setback(&round, &[p(0.0, 0.9, 0.0)], r * (SQRT_2 - 1.0));
 }
