@@ -7,7 +7,7 @@ use std::f64::consts::{PI, TAU};
 
 use super::{NamedSegment, Names, Profile, ProfileLoop, Segment};
 use crate::{
-    error::{Error, Result},
+    error::{Error, Result, invalid},
     math::Vec2,
     tol,
 };
@@ -436,6 +436,34 @@ impl Region {
             round_corner(&mut self.loops[li], i, radius, a, b)?;
             done += 1;
         }
+    }
+
+    /// Rounds the corner at `p` with an arc of `radius` tangent to both edges.
+    /// Errors unless exactly one corner lies within the linear tolerance of `p`.
+    pub fn fillet_at(&mut self, p: Vec2, radius: f64) -> Result<()> {
+        if !(radius.is_finite() && radius > tol::LINEAR) {
+            return invalid("a fillet's radius must be finite and above the linear tolerance");
+        }
+        let mut found = None;
+        for (li, lp) in self.loops.iter().enumerate() {
+            let n = lp.segs.len();
+            for i in 0..n {
+                let (a, b) = (&lp.segs[(i + n - 1) % n].geom, &lp.segs[i].geom);
+                if n > 1
+                    && b.start().dist(p) <= tol::LINEAR
+                    && a.tangent(1.0).dist(b.tangent(0.0)) > tol::ANGULAR
+                {
+                    if found.is_some() {
+                        return invalid(format!("more than one corner at ({}, {})", p.x, p.y));
+                    }
+                    found = Some((li, i));
+                }
+            }
+        }
+        let Some((li, i)) = found else {
+            return invalid(format!("no corner at ({}, {})", p.x, p.y));
+        };
+        round_corner(&mut self.loops[li], i, radius, "one edge", "the next")
     }
 
     /// The region grown by `d` all round (shrunk when negative), each corner it grows round
@@ -1234,5 +1262,30 @@ mod tests {
         assert!((area(&grown) - (8.0 + 2.0 * 6.0 + PI)).abs() < 1e-9);
         let shrunk = rect(0.0, 0.0, 4.0, 2.0, "x").offset(-0.5).unwrap();
         assert!((area(&shrunk) - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fillet_at_rounds_only_one_corner_of_a_half_disc() {
+        let top = Vec2::new(0.0, 8.0);
+        let bottom = Vec2::new(0.0, -8.0);
+        let mut half = Region::of(&Profile::outline(vec![
+            NamedSegment::arc(Vec2::ZERO, 8.0, -PI / 2.0, PI, "round"),
+            NamedSegment::line(top, bottom, "flat"),
+        ]))
+        .unwrap();
+        half.fillet_at(top, 3.0).unwrap();
+        assert!(
+            half.segs()
+                .any(|s| s.geom.start().dist(bottom) <= tol::LINEAR)
+        );
+        // The fillet centre (3, 4) is 8 - 3 from the origin. Two sectors and the
+        // right triangle between their centres and (0, 4) make up the area.
+        let a = 3.0_f64.atan2(4.0);
+        let expected = (64.0 * (PI - a) + 9.0 * (PI / 2.0 + a) + 3.0 * 4.0) / 2.0;
+        assert!((area(&half) - expected).abs() < 1e-9);
+        assert!(matches!(
+            half.fillet_at(top, 3.0),
+            Err(Error::InvalidInput(_))
+        ));
     }
 }
