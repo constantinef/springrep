@@ -188,6 +188,9 @@ patch in either operand order (#1022).
 Fitting a cylinder cut can follow the curved branch when the first
 point lies just beyond a saddle on a spline patch (#1026).
 
+Work for a single thread now runs without asking the system how many threads
+it offers, which speeds up meshing small bodies (#1129).
+
 Two round bars joined end to end a few nanometres to 0.1 µm out of line,
 such as a bent tube with an end run whose plane is rounded, can be meshed.
 The chords along the thin crescents between their ends no longer cross

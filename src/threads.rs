@@ -2,6 +2,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// How many threads the machine offers a job that takes at most `most`. For one it isn't asked: the
+/// system's answer can take longer than a small job.
+fn offered(most: usize) -> usize {
+    if most <= 1 {
+        return most;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(most))
+}
+
 /// Runs `work` on as many threads as the machine offers, at most `most`, and returns what each run
 /// returned. `work` takes its items from a queue its runs share until none is left, so however
 /// many runs there are, between them they do all of it.
@@ -11,8 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// thread can be had, as on a WebAssembly host without threads, and the calling thread's run then
 /// does the work alone. A panic in `work` is the caller's, whichever thread it struck.
 pub(crate) fn spread<T: Send>(most: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
-    let offered = std::thread::available_parallelism().map_or(1, |n| n.get());
-    on(offered.min(most), work)
+    on(offered(most), work)
 }
 
 /// [`spread`] over `threads` threads, the calling thread among them, or over as many of them as
@@ -54,8 +62,12 @@ pub(crate) fn beside<T>(help: impl Fn() + Sync, lead: impl FnOnce() -> T) -> T {
 
 /// `f(0..n)` in order, spread over the machine's threads, at most `threads` of them.
 pub(crate) fn map<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = offered(threads.min(n));
+    if threads <= 1 {
+        return (0..n).map(f).collect();
+    }
     let next = AtomicUsize::new(0);
-    let runs = spread(n.min(threads), || {
+    let runs = on(threads, || {
         let mut mine = Vec::new();
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
@@ -80,8 +92,7 @@ pub(crate) fn spread_try_chunks<S, T: Send, E: Send>(
     init: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, std::ops::Range<usize>) -> std::result::Result<T, E> + Sync,
 ) -> std::result::Result<Vec<T>, E> {
-    let offered = std::thread::available_parallelism().map_or(1, |n| n.get());
-    spread_try_chunks_on(offered.min(workers), total, chunk, init, work)
+    spread_try_chunks_on(offered(workers), total, chunk, init, work)
 }
 
 /// [`spread_try_chunks`] over at most `threads` threads directly (without clamping to
