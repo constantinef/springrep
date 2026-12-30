@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+Offsetting a body beside a face narrower than the distance, as the riser of a
+step lower than it or a narrow shoulder round a shaft, keeps the round about
+the edge it belongs to and cuts it off at the face past the narrow one.
+`offset`, inward and outward, and `shell_rounded` rolled the round against the
+narrow face's rim instead, so the volume came out slightly wrong and nothing
+said so; beside a riser leaning out over the lower side the result could reach
+outside the body.
+
+A round made with `RimOther::Extend` leaves the face past the rim its own
+names, where that face could be named after the fillet, and is refused wherever
+another round of the same call runs in past that face, where one that only just
+did was cut away. One whose rim lies a hair short of where the ball touches the
+face is made, where it could be refused as an invalid result.
+
 A fillet or chamfer of a flat face's rim is mitered where a round bump meets a
 straight side at an inward corner. It was refused as running past the rim or over
 a hole, as two round bumps were, though what cut it lay beyond the point where the
